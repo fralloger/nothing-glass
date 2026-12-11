@@ -14,7 +14,7 @@ New-Item -ItemType Directory out\classes, out\gen | Out-Null
 
 & "$bt\aapt2.exe" compile --dir res -o out\res.zip; Assert-Ok 'aapt2 compile'
 & "$bt\aapt2.exe" link -o out\base.apk -I $jar --manifest AndroidManifest.xml --java out\gen `
-    --min-sdk-version 33 --target-sdk-version 34 --version-code 6 --version-name 2.3 out\res.zip; Assert-Ok 'aapt2 link'
+    --min-sdk-version 33 --target-sdk-version 34 --version-code 7 --version-name 2.4 out\res.zip; Assert-Ok 'aapt2 link'
 $sources = (Get-ChildItem src, out\gen -Recurse -Filter *.java).FullName
 & "$jdk\javac.exe" -encoding utf-8 -source 8 -target 8 -Xlint:-options -classpath $jar -d out\classes $sources; Assert-Ok 'javac'
 & "$bt\d8.bat" --lib $jar --min-api 33 --output out (Get-ChildItem out\classes -Recurse -Filter *.class).FullName; Assert-Ok 'd8'

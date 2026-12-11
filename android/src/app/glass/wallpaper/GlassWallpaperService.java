@@ -20,6 +20,7 @@ public class GlassWallpaperService extends WallpaperService {
     /** Longest press that still counts as a tap. */
     private static final long TAP_MS = 300;
     private static final long TOGGLE_PAUSE_MS = 400;
+    private static final long LOCK_CHECK_MS = 300;
 
     // Shared by all engines: Android can run several at once (home screen, lock screen),
     // and each of them receives the same taps. Without this the effect toggles twice.
@@ -33,6 +34,7 @@ public class GlassWallpaperService extends WallpaperService {
     private class GlassEngine extends Engine {
         private final Handler main = new Handler(Looper.getMainLooper());
         private final Runnable slideshow = this::tick;
+        private final Runnable lockWatch = this::checkLock;
         private GlassRenderer renderer;
         private SharedPreferences.OnSharedPreferenceChangeListener listener;
         private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -40,8 +42,10 @@ public class GlassWallpaperService extends WallpaperService {
             public void onReceive(Context context, Intent intent) {
                 // right after the screen goes off the keyguard may not report itself yet
                 if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                    main.removeCallbacks(lockWatch);
                     if (!isPreview()) renderer.setLocked(true);
                 } else if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                    main.removeCallbacks(lockWatch);
                     if (!isPreview()) renderer.setLocked(false);
                 } else {
                     checkLock();
@@ -74,13 +78,22 @@ public class GlassWallpaperService extends WallpaperService {
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
-            registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED);
+            // Must be exported: "user present" is sent by the system UI, which does not count
+            // as the system itself. Other apps cannot fake these three broadcasts.
+            registerReceiver(screen, filter, Context.RECEIVER_EXPORTED);
             checkLock();
         }
 
+        /**
+         * The keyguard can still report itself for a moment while it is going away, so keep
+         * looking for as long as it is there and the wallpaper is on screen.
+         */
         private void checkLock() {
+            main.removeCallbacks(lockWatch);
             if (isPreview()) return;
-            renderer.setLocked(getSystemService(KeyguardManager.class).isKeyguardLocked());
+            boolean locked = getSystemService(KeyguardManager.class).isKeyguardLocked();
+            renderer.setLocked(locked);
+            if (locked && isVisible()) main.postDelayed(lockWatch, LOCK_CHECK_MS);
         }
 
         /** Changes the picture when it is due. Runs only while the wallpaper is on screen. */
@@ -105,7 +118,11 @@ public class GlassWallpaperService extends WallpaperService {
 
         @Override
         public void onVisibilityChanged(boolean visible) {
-            if (visible) checkLock();
+            if (visible) {
+                checkLock();
+            } else {
+                main.removeCallbacks(lockWatch);
+            }
             renderer.setVisible(visible);
             main.removeCallbacks(slideshow);
             if (visible) main.post(slideshow);
@@ -169,6 +186,7 @@ public class GlassWallpaperService extends WallpaperService {
         @Override
         public void onDestroy() {
             main.removeCallbacks(slideshow);
+            main.removeCallbacks(lockWatch);
             unregisterReceiver(screen);
             Prefs.get(GlassWallpaperService.this).unregisterOnSharedPreferenceChangeListener(listener);
             renderer.destroy();
