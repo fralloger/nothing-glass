@@ -1,6 +1,7 @@
 package app.glass.wallpaper;
 
 import android.app.Activity;
+import android.app.WallpaperManager;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
@@ -20,6 +21,8 @@ import java.util.Locale;
 public class CropActivity extends Activity {
     /** Id of the picture to re-edit; absent for a freshly picked one. */
     static final String EXTRA_ID = "id";
+    /** True when the picture is for the lock screen only: set as it is, without glass. */
+    static final String EXTRA_LOCK = "lock";
     private static final int MAX_SIDE = 4096;
     private static final int ANGLE_RANGE = 450; // tenths of a degree each way
 
@@ -28,11 +31,13 @@ public class CropActivity extends Activity {
     private TextView angleValue;
     private TextView done;
     private String id;
+    private boolean forLock;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         id = getIntent().getStringExtra(EXTRA_ID);
+        forLock = getIntent().getBooleanExtra(EXTRA_LOCK, false);
         Rect screen = getWindowManager().getMaximumWindowMetrics().getBounds();
         getWindow().setStatusBarColor(Ui.BLACK);
         getWindow().setNavigationBarColor(Ui.BLACK);
@@ -88,7 +93,7 @@ public class CropActivity extends Activity {
                     showAngle(0f);
                     crop.invalidate();
                 })), 8);
-        done = Ui.button(this, "Готово", true, this::save);
+        done = Ui.button(this, forLock ? "На блокировку" : "Готово", true, this::save);
         Ui.add(root, Ui.row(Ui.button(this, "Отмена", false, this::finish), done), 8);
         setContentView(root);
 
@@ -139,6 +144,10 @@ public class CropActivity extends Activity {
         done.setEnabled(false);
         Rect screen = getWindowManager().getMaximumWindowMetrics().getBounds();
         Bitmap result = crop.render(screen.width(), screen.height());
+        if (forLock) {
+            setLockScreen(result);
+            return;
+        }
         CropState state = crop.state;
         new Thread(() -> {
             try {
@@ -156,11 +165,29 @@ public class CropActivity extends Activity {
                 Library.select(this, target);
                 runOnUiThread(this::finish);
             } catch (Exception e) {
-                runOnUiThread(() -> {
-                    Toast.makeText(this, "Не получилось сохранить", Toast.LENGTH_SHORT).show();
-                    done.setEnabled(true);
-                });
+                runOnUiThread(this::saveFailed);
             }
         }).start();
+    }
+
+    /** An ordinary system wallpaper for the lock screen; the home screen keeps the glass. */
+    private void setLockScreen(Bitmap picture) {
+        new Thread(() -> {
+            try {
+                WallpaperManager.getInstance(this)
+                        .setBitmap(picture, null, true, WallpaperManager.FLAG_LOCK);
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "Картинка поставлена на экран блокировки", Toast.LENGTH_SHORT).show();
+                    finish();
+                });
+            } catch (Exception e) {
+                runOnUiThread(this::saveFailed);
+            }
+        }).start();
+    }
+
+    private void saveFailed() {
+        Toast.makeText(this, "Не получилось сохранить", Toast.LENGTH_SHORT).show();
+        done.setEnabled(true);
     }
 }

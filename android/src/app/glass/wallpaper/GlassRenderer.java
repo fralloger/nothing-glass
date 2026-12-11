@@ -70,6 +70,8 @@ final class GlassRenderer {
     private boolean imageStale = true;
     private boolean visible = true;
     private float scroll;
+    /** Whether the lock screen is showing; null in previews, which ignore the "where" setting. */
+    private Boolean locked;
 
     private boolean animating;
     private float amount;
@@ -138,6 +140,20 @@ final class GlassRenderer {
         });
     }
 
+    void setLocked(boolean value) {
+        handler.post(() -> {
+            if (locked != null && locked == value) return;
+            locked = value;
+            if (visible) {
+                startTransition();
+            } else {
+                // switch while the screen is off, so it is already right when it lights up
+                amount = goal();
+                draw();
+            }
+        });
+    }
+
     void releaseSurface() {
         runAndWait(this::releaseTarget);
     }
@@ -174,13 +190,18 @@ final class GlassRenderer {
     }
 
     private float goal() {
-        return prefs.getBoolean(Prefs.ENABLED, true) ? 1f : 0f;
+        if (!prefs.getBoolean(Prefs.ENABLED, true)) return 0f;
+        if (locked == null) return 1f;
+        int where = prefs.getInt(Prefs.WHERE, Prefs.WHERE_EVERYWHERE);
+        if (where == Prefs.WHERE_HOME && locked) return 0f;
+        if (where == Prefs.WHERE_LOCK && !locked) return 0f;
+        return 1f;
     }
 
     private void onSettingChanged(String key) {
         if (Prefs.IMAGE.equals(key)) {
             changePicture();
-        } else if (Prefs.ENABLED.equals(key)) {
+        } else if (Prefs.ENABLED.equals(key) || Prefs.WHERE.equals(key)) {
             startTransition();
         } else {
             requestDraw();

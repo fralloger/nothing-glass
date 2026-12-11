@@ -3,6 +3,7 @@ package app.glass.wallpaper;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.StatusBarManager;
+import android.app.WallpaperInfo;
 import android.app.WallpaperManager;
 import android.appwidget.AppWidgetManager;
 import android.content.ClipData;
@@ -33,6 +34,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -43,16 +45,23 @@ import java.util.function.Function;
 
 public class MainActivity extends Activity {
     private static final int PICK_IMAGES = 1;
+    private static final int PICK_LOCK_IMAGE = 2;
     private static final String[] TYPES =
             {"Nothing", "Поперёк", "Наискось", "Волна", "Матовое", "Кубики", "Капли"};
 
+    // order matches the Prefs.WHERE_ values
+    private static final String[] PLACES = {"Везде", "Рабочий стол", "Блокировка"};
+
     private final List<TextView> typeButtons = new ArrayList<>();
+    private final List<TextView> placeButtons = new ArrayList<>();
     private final List<Runnable> sliderResets = new ArrayList<>();
     private SharedPreferences prefs;
     private GlassRenderer renderer;
     private Ui.Toggle effect;
     private LinearLayout thumbnails;
     private TextView intervalValue;
+    private TextView updateButton;
+    private Update update;
     // kept in a field: SharedPreferences holds listeners weakly
     private SharedPreferences.OnSharedPreferenceChangeListener listener;
 
@@ -81,11 +90,19 @@ public class MainActivity extends Activity {
         titleParams.setMargins(dp(6), 0, 0, dp(16));
         page.addView(title, titleParams);
 
+        // appears only when GitHub has a newer version
+        updateButton = Ui.button(this, "", true, this::installUpdate);
+        updateButton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(-1, -2);
+        updateParams.bottomMargin = dp(10);
+        page.addView(updateButton, updateParams);
+
         addPreview(page);
         addEffect(page);
         addSliders(page);
         addPictures(page);
         addSlideshow(page);
+        addLockScreen(page);
         addGestures(page);
 
         Ui.add(page, Ui.button(this, "Поставить обои", true, this::setWallpaper), 6);
@@ -93,7 +110,55 @@ public class MainActivity extends Activity {
                 Ui.button(this, "Кнопка в шторку", false, this::addTile),
                 Ui.button(this, "Виджет на стол", false, this::addWidget)), 8);
 
+        TextView version = Ui.label(this, "Версия " + Update.installedVersion(this) + " · проверить обновления");
+        version.setGravity(Gravity.CENTER);
+        version.setPadding(0, dp(14), 0, dp(6));
+        version.setOnClickListener(v -> checkForUpdate(true));
+        Ui.add(page, version, 6);
+
         setContentView(scroll);
+        checkForUpdate(false);
+    }
+
+    /** @param asked true if the user tapped "check", so an answer is expected either way */
+    private void checkForUpdate(boolean asked) {
+        new Thread(() -> {
+            try {
+                Update found = Update.check(this);
+                runOnUiThread(() -> {
+                    update = found;
+                    if (found != null) {
+                        updateButton.setText("Обновить до версии " + found.version);
+                        updateButton.setVisibility(View.VISIBLE);
+                    } else if (asked) {
+                        toast("У вас последняя версия");
+                    }
+                });
+            } catch (Exception e) {
+                if (asked) runOnUiThread(() -> toast("Не получилось связаться с GitHub"));
+            }
+        }).start();
+    }
+
+    private void installUpdate() {
+        Update chosen = update;
+        if (chosen == null) return;
+        updateButton.setEnabled(false);
+        updateButton.setText("Скачиваю…");
+        new Thread(() -> {
+            String error = null;
+            try {
+                chosen.install(getApplicationContext());
+            } catch (Exception e) {
+                error = "Не получилось скачать обновление";
+            }
+            String message = error;
+            runOnUiThread(() -> {
+                updateButton.setEnabled(true);
+                updateButton.setText("Обновить до версии " + chosen.version);
+                if (message != null) toast(message);
+            });
+        }).start();
     }
 
     @Override
@@ -188,6 +253,27 @@ public class MainActivity extends Activity {
             Ui.add(card, Ui.row(cells), 8);
         }
         showType();
+
+        Ui.add(card, Ui.label(this, "Где показывать стекло"), 18);
+        View[] places = new View[PLACES.length];
+        for (int i = 0; i < PLACES.length; i++) {
+            int where = i;
+            TextView b = Ui.button(this, PLACES[i], false, () -> {
+                prefs.edit().putInt(Prefs.WHERE, where).apply();
+                showPlace();
+            });
+            b.setTextSize(13);
+            b.setPadding(dp(2), 0, dp(2), 0);
+            placeButtons.add(b);
+            places[i] = b;
+        }
+        Ui.add(card, Ui.row(places), 8);
+        showPlace();
+    }
+
+    private void showPlace() {
+        int chosen = prefs.getInt(Prefs.WHERE, Prefs.WHERE_EVERYWHERE);
+        for (int i = 0; i < placeButtons.size(); i++) Ui.style(placeButtons.get(i), i == chosen);
     }
 
     private void chooseType(int type) {
@@ -372,6 +458,23 @@ public class MainActivity extends Activity {
         }), 8);
     }
 
+    private void addLockScreen(LinearLayout page) {
+        LinearLayout card = Ui.card(page);
+        card.addView(Ui.label(this, "Экран блокировки"));
+        Ui.add(card, Ui.text(this,
+                "Можно поставить отдельную обычную картинку, без стекла", 12, Ui.DIM), 6);
+        Ui.add(card, Ui.row(
+                Ui.button(this, "Своя картинка", false, this::pickLockImage),
+                // applying the live wallpaper to both screens brings the glass back
+                Ui.button(this, "Вернуть стекло", false, this::setWallpaper)), 10);
+    }
+
+    private void pickLockImage() {
+        Intent pick = new Intent(MediaStore.ACTION_PICK_IMAGES);
+        pick.setType("image/*");
+        startActivityForResult(pick, PICK_LOCK_IMAGE);
+    }
+
     private static String intervalName(int minutes) {
         if (minutes == 0) return "выкл";
         if (minutes < 60) return minutes + " мин";
@@ -405,7 +508,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_IMAGES || result != RESULT_OK || data == null) return;
+        if (result != RESULT_OK || data == null) return;
+        if (request == PICK_LOCK_IMAGE) {
+            Uri uri = data.getData();
+            if (uri != null) new Thread(() -> importOne(uri, true)).start();
+            return;
+        }
+        if (request != PICK_IMAGES) return;
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -414,17 +523,18 @@ public class MainActivity extends Activity {
             uris.add(data.getData());
         }
         if (uris.size() == 1) {
-            new Thread(() -> importOne(uris.get(0))).start();
+            new Thread(() -> importOne(uris.get(0), false)).start();
         } else if (!uris.isEmpty()) {
             new Thread(() -> importMany(uris)).start();
         }
     }
 
     /** A single picture goes straight to the crop screen. */
-    private void importOne(Uri uri) {
+    private void importOne(Uri uri, boolean forLock) {
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             Files.copy(in, Prefs.pickedFile(this).toPath(), StandardCopyOption.REPLACE_EXISTING);
-            runOnUiThread(() -> startActivity(new Intent(this, CropActivity.class)));
+            runOnUiThread(() -> startActivity(
+                    new Intent(this, CropActivity.class).putExtra(CropActivity.EXTRA_LOCK, forLock)));
         } catch (Exception e) {
             runOnUiThread(() -> toast("Не получилось открыть картинку"));
         }
@@ -476,7 +586,33 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /**
+     * Android asks "home screen or lock screen too" only when the wallpaper is being
+     * replaced. If ours is already set, reset it first so the question comes up again.
+     */
     private void setWallpaper() {
+        WallpaperManager manager = WallpaperManager.getInstance(this);
+        WallpaperInfo current = manager.getWallpaperInfo();
+        if (current == null || !getPackageName().equals(current.getPackageName())) {
+            openWallpaperPreview();
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("«Стекло» уже стоит обоями. Чтобы Android снова спросил, где их применить, "
+                        + "обои сначала сбросятся на стандартные, в том числе на экране блокировки.")
+                .setPositiveButton("Продолжить", (d, w) -> {
+                    try {
+                        manager.clear(WallpaperManager.FLAG_SYSTEM | WallpaperManager.FLAG_LOCK);
+                        openWallpaperPreview();
+                    } catch (IOException e) {
+                        toast("Не получилось сбросить обои");
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void openWallpaperPreview() {
         startActivity(new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
                 .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
                         new ComponentName(this, GlassWallpaperService.class)));

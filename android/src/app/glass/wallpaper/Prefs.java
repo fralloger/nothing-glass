@@ -14,6 +14,11 @@ final class Prefs {
     static final String LIGHT = "light";
     static final String DOUBLE_TAP = "double_tap";
     static final String SCROLL = "scroll";
+    /** Where the glass shows: one of the WHERE_ values. */
+    static final String WHERE = "where";
+    static final int WHERE_EVERYWHERE = 0;
+    static final int WHERE_HOME = 1;
+    static final int WHERE_LOCK = 2;
     /** Minutes between picture changes, 0 = never. */
     static final String INTERVAL = "interval";
     /** Id of the picture on screen. */

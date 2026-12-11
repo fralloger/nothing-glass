@@ -1,7 +1,11 @@
 package app.glass.wallpaper;
 
+import android.app.KeyguardManager;
 import android.app.WallpaperManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,8 +17,13 @@ import android.view.SurfaceHolder;
 import android.view.ViewConfiguration;
 
 public class GlassWallpaperService extends WallpaperService {
-    private static final long DOUBLE_TAP_MS = 350;
-    private static final long TAP_MS = 250;
+    /** Longest press that still counts as a tap. */
+    private static final long TAP_MS = 300;
+    private static final long TOGGLE_PAUSE_MS = 400;
+
+    // Shared by all engines: Android can run several at once (home screen, lock screen),
+    // and each of them receives the same taps. Without this the effect toggles twice.
+    private static long lastToggle;
 
     @Override
     public Engine onCreateEngine() {
@@ -26,10 +35,22 @@ public class GlassWallpaperService extends WallpaperService {
         private final Runnable slideshow = this::tick;
         private GlassRenderer renderer;
         private SharedPreferences.OnSharedPreferenceChangeListener listener;
+        private final BroadcastReceiver screen = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                // right after the screen goes off the keyguard may not report itself yet
+                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                    if (!isPreview()) renderer.setLocked(true);
+                } else if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                    if (!isPreview()) renderer.setLocked(false);
+                } else {
+                    checkLock();
+                }
+            }
+        };
 
-        private boolean launcherSendsTaps;
-        private long lastTap;
-        private float lastX, lastY;
+        private DoubleTap commandTaps;
+        private DoubleTap touchTaps;
         private long downTime;
         private float downX, downY;
 
@@ -37,6 +58,9 @@ public class GlassWallpaperService extends WallpaperService {
         public void onCreate(SurfaceHolder holder) {
             super.onCreate(holder);
             setTouchEventsEnabled(true);
+            float near = 80 * getResources().getDisplayMetrics().density;
+            commandTaps = new DoubleTap(near);
+            touchTaps = new DoubleTap(near);
             Context context = GlassWallpaperService.this;
             renderer = new GlassRenderer(context);
             listener = (prefs, key) -> {
@@ -46,6 +70,17 @@ public class GlassWallpaperService extends WallpaperService {
                 }
             };
             Prefs.get(context).registerOnSharedPreferenceChangeListener(listener);
+
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED);
+            checkLock();
+        }
+
+        private void checkLock() {
+            if (isPreview()) return;
+            renderer.setLocked(getSystemService(KeyguardManager.class).isKeyguardLocked());
         }
 
         /** Changes the picture when it is due. Runs only while the wallpaper is on screen. */
@@ -70,6 +105,7 @@ public class GlassWallpaperService extends WallpaperService {
 
         @Override
         public void onVisibilityChanged(boolean visible) {
+            if (visible) checkLock();
             renderer.setVisible(visible);
             main.removeCallbacks(slideshow);
             if (visible) main.post(slideshow);
@@ -80,24 +116,18 @@ public class GlassWallpaperService extends WallpaperService {
             renderer.setScroll(x);
         }
 
-        // Launchers report taps on empty space with this command. It is the better source,
-        // because taps on icons and widgets are not included.
+        // Taps arrive two ways: as a command from the launcher and as raw touches. Which one
+        // works depends on the launcher, so each has its own detector and either may toggle.
         @Override
         public Bundle onCommand(String action, int x, int y, int z, Bundle extras, boolean resultRequested) {
             if (WallpaperManager.COMMAND_TAP.equals(action)) {
-                if (!launcherSendsTaps) {
-                    launcherSendsTaps = true;
-                    lastTap = 0; // the same tap may already have come in as a touch
-                }
-                tap(x, y);
+                tap(commandTaps, x, y);
             }
             return super.onCommand(action, x, y, z, extras, resultRequested);
         }
 
-        // Fallback for launchers that do not send the command.
         @Override
         public void onTouchEvent(MotionEvent e) {
-            if (launcherSendsTaps) return;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downTime = e.getEventTime();
@@ -110,8 +140,8 @@ public class GlassWallpaperService extends WallpaperService {
                 case MotionEvent.ACTION_UP:
                     int slop = ViewConfiguration.get(GlassWallpaperService.this).getScaledTouchSlop();
                     if (downTime != 0 && e.getEventTime() - downTime < TAP_MS
-                            && Math.hypot(e.getX() - downX, e.getY() - downY) < slop) {
-                        tap(e.getX(), e.getY());
+                            && Math.hypot(e.getX() - downX, e.getY() - downY) < 2 * slop) {
+                        tap(touchTaps, e.getX(), e.getY());
                     }
                     break;
                 default:
@@ -119,19 +149,15 @@ public class GlassWallpaperService extends WallpaperService {
             }
         }
 
-        private void tap(float x, float y) {
+        private void tap(DoubleTap detector, float x, float y) {
             Context context = GlassWallpaperService.this;
             if (!Prefs.get(context).getBoolean(Prefs.DOUBLE_TAP, true)) return;
             long now = SystemClock.uptimeMillis();
-            float near = 80 * getResources().getDisplayMetrics().density;
-            if (now - lastTap < DOUBLE_TAP_MS && Math.hypot(x - lastX, y - lastY) < near) {
-                lastTap = 0;
-                Prefs.setEnabled(context, !Prefs.enabled(context));
-            } else {
-                lastTap = now;
-                lastX = x;
-                lastY = y;
-            }
+            if (!detector.tap(now, x, y)) return;
+            // both detectors, in every engine, see the same double tap: act only once
+            if (now - lastToggle < TOGGLE_PAUSE_MS) return;
+            lastToggle = now;
+            Prefs.setEnabled(context, !Prefs.enabled(context));
         }
 
         @Override
@@ -143,6 +169,7 @@ public class GlassWallpaperService extends WallpaperService {
         @Override
         public void onDestroy() {
             main.removeCallbacks(slideshow);
+            unregisterReceiver(screen);
             Prefs.get(GlassWallpaperService.this).unregisterOnSharedPreferenceChangeListener(listener);
             renderer.destroy();
             super.onDestroy();
