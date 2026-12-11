@@ -45,7 +45,6 @@ import java.util.function.Function;
 
 public class MainActivity extends Activity {
     private static final int PICK_IMAGES = 1;
-    private static final int PICK_LOCK_IMAGE = 2;
     private static final String[] TYPES =
             {"Nothing", "Поперёк", "Наискось", "Волна", "Матовое", "Кубики", "Капли"};
 
@@ -102,7 +101,6 @@ public class MainActivity extends Activity {
         addSliders(page);
         addPictures(page);
         addSlideshow(page);
-        addLockScreen(page);
         addGestures(page);
 
         Ui.add(page, Ui.button(this, "Поставить обои", true, this::setWallpaper), 6);
@@ -458,23 +456,6 @@ public class MainActivity extends Activity {
         }), 8);
     }
 
-    private void addLockScreen(LinearLayout page) {
-        LinearLayout card = Ui.card(page);
-        card.addView(Ui.label(this, "Экран блокировки"));
-        Ui.add(card, Ui.text(this,
-                "Можно поставить отдельную обычную картинку, без стекла", 12, Ui.DIM), 6);
-        Ui.add(card, Ui.row(
-                Ui.button(this, "Своя картинка", false, this::pickLockImage),
-                // applying the live wallpaper to both screens brings the glass back
-                Ui.button(this, "Вернуть стекло", false, this::setWallpaper)), 10);
-    }
-
-    private void pickLockImage() {
-        Intent pick = new Intent(MediaStore.ACTION_PICK_IMAGES);
-        pick.setType("image/*");
-        startActivityForResult(pick, PICK_LOCK_IMAGE);
-    }
-
     private static String intervalName(int minutes) {
         if (minutes == 0) return "выкл";
         if (minutes < 60) return minutes + " мин";
@@ -508,13 +489,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (result != RESULT_OK || data == null) return;
-        if (request == PICK_LOCK_IMAGE) {
-            Uri uri = data.getData();
-            if (uri != null) new Thread(() -> importOne(uri, true)).start();
-            return;
-        }
-        if (request != PICK_IMAGES) return;
+        if (request != PICK_IMAGES || result != RESULT_OK || data == null) return;
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -523,18 +498,17 @@ public class MainActivity extends Activity {
             uris.add(data.getData());
         }
         if (uris.size() == 1) {
-            new Thread(() -> importOne(uris.get(0), false)).start();
+            new Thread(() -> importOne(uris.get(0))).start();
         } else if (!uris.isEmpty()) {
             new Thread(() -> importMany(uris)).start();
         }
     }
 
     /** A single picture goes straight to the crop screen. */
-    private void importOne(Uri uri, boolean forLock) {
+    private void importOne(Uri uri) {
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             Files.copy(in, Prefs.pickedFile(this).toPath(), StandardCopyOption.REPLACE_EXISTING);
-            runOnUiThread(() -> startActivity(
-                    new Intent(this, CropActivity.class).putExtra(CropActivity.EXTRA_LOCK, forLock)));
+            runOnUiThread(() -> startActivity(new Intent(this, CropActivity.class)));
         } catch (Exception e) {
             runOnUiThread(() -> toast("Не получилось открыть картинку"));
         }
