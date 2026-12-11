@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Стекло как в Nothing OS</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0b0b0b; color: #eee; font: 14px/1.4 ui-monospace, Consolas, monospace;
+         display: flex; height: 100vh; overflow: hidden; }
+  main { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  canvas { max-width: 100%; max-height: 100%; border-radius: 18px; }
+  body.drag main { outline: 2px dashed #d71921; outline-offset: -10px; }
+  aside { width: 300px; padding: 22px; border-left: 1px solid #222; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 15px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+  h1::after { content: " ●"; color: #d71921; }
+  label { display: flex; flex-direction: column; gap: 6px; color: #aaa; }
+  label span { display: flex; justify-content: space-between; }
+  output { color: #fff; }
+  input[type=range] { width: 100%; accent-color: #d71921; }
+  button { font: inherit; padding: 11px; border-radius: 999px; border: 1px solid #444; background: transparent; color: #eee; cursor: pointer; user-select: none; }
+  button:hover { border-color: #888; }
+  button.primary { background: #eee; color: #000; border-color: #eee; }
+  p { color: #777; font-size: 12px; }
+  @media (max-width: 700px) {
+    body { flex-direction: column; height: auto; overflow: auto; }
+    main { height: 65vh; flex: none; }
+    aside { width: 100%; border-left: 0; border-top: 1px solid #222; }
+  }
+</style>
+</head>
+<body>
+<main><canvas id="view"></canvas></main>
+<aside>
+  <h1>Стекло</h1>
+  <button class="primary" id="open">Открыть фото</button>
+  <input type="file" id="file" accept="image/*" hidden>
+  <label><span>Количество полос <output></output></span><input type="range" id="ribs" min="8" max="80" step="0.1" value="29.3"></label>
+  <label><span>Преломление <output></output></span><input type="range" id="refr" min="0" max="200" step="1" value="100"></label>
+  <label><span>Блики и тени <output></output></span><input type="range" id="light" min="0" max="200" step="1" value="100"></label>
+  <button id="reset">Как в Nothing OS</button>
+  <button id="compare">Держать — оригинал</button>
+  <button class="primary" id="save">Сохранить PNG</button>
+  <p>Фото можно перетащить в окно или вставить через Ctrl+V. Сохраняется в исходном разрешении.</p>
+</aside>
+
+<script>
+const canvas = document.getElementById('view');
+const gl = canvas.getContext('webgl2', { antialias: false });
+if (!gl) document.querySelector('main').textContent = 'Нужен браузер с WebGL2';
+
+const VS = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+// All constants are measured from a before/after screenshot pair of the Nothing OS filter.
+const FS = `#version 300 es
+precision highp float;
+uniform sampler2D uImg;
+uniform vec2 uRes;
+uniform float uRib, uRefr, uLight;
+uniform bool uOriginal;
+out vec4 outColor;
+const int N = 4;
+
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  if (uOriginal) { outColor = texture(uImg, p / uRes); return; }
+
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < N; i++) {
+    // a few samples across the pixel keep the rib seams from getting jagged
+    vec2 q = p + vec2((float(i) + 0.5) / float(N) - 0.5, 0.0);
+    // position inside the rib, 0..1
+    float u = fract(q.x / uRib + 0.275);
+    // both offsets are parabolas across the rib
+    float dx =  uRib * (11.85 * (u - 0.407) * (u - 0.407) - 0.095);
+    float dy = -uRib * (3.61 * (u - 0.386) * (u - 0.386) + 0.035);
+    vec3 c = texture(uImg, (q + vec2(dx, dy) * uRefr) / uRes).rgb;
+    // slight dimming, brighter towards the edges of the rib
+    vec3 lit = c * 0.922 + (-3.9 + 72.0 * (u - 0.42) * (u - 0.42)) / 255.0;
+    sum += mix(c, lit, uLight);
+  }
+  outColor = vec4(sum / float(N), 1.0);
+}`;
+
+function shader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const U = name => gl.getUniformLocation(prog, name);
+
+const tex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+const MAX = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 6000);
+const PREVIEW = 2000;
+let W = 0, H = 0, fileName = 'wallpaper', showOriginal = false, queued = false;
+
+const val = id => +document.getElementById(id).value;
+
+function render(w, h) {
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.uniform2f(U('uRes'), w, h);
+  gl.uniform1f(U('uRib'), Math.min(w, h) / val('ribs'));
+  gl.uniform1f(U('uRefr'), val('refr') / 100);
+  gl.uniform1f(U('uLight'), val('light') / 100);
+  gl.uniform1i(U('uOriginal'), showOriginal);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function preview() {
+  if (queued || !W) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    const k = Math.min(1, PREVIEW / Math.max(W, H));
+    render(Math.round(W * k), Math.round(H * k));
+  });
+}
+
+function setImage(img) {
+  const k = Math.min(1, MAX / Math.max(img.width, img.height));
+  W = Math.round(img.width * k);
+  H = Math.round(img.height * k);
+  let source = img;
+  if (k < 1) {
+    source = document.createElement('canvas');
+    source.width = W; source.height = H;
+    source.getContext('2d').drawImage(img, 0, 0, W, H);
+  }
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  preview();
+}
+
+async function loadFile(f) {
+  if (!f || !f.type.startsWith('image/')) return;
+  try {
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    fileName = f.name.replace(/\.[^.]+$/, '') || 'wallpaper';
+    setImage(bmp);
+  } catch {
+    alert('Не получилось открыть этот файл. Попробуйте JPG или PNG.');
+  }
+}
+
+// sample picture shown before a photo is chosen
+function demo() {
+  const c = document.createElement('canvas');
+  c.width = 1080; c.height = 2400;
+  const g = c.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, 2400);
+  sky.addColorStop(0, '#0d1b3d'); sky.addColorStop(.55, '#d9566b'); sky.addColorStop(.75, '#ffb45e');
+  g.fillStyle = sky; g.fillRect(0, 0, 1080, 2400);
+  g.fillStyle = '#fff1c9'; g.beginPath(); g.arc(600, 1200, 300, 0, 7); g.fill();
+  const hill = (y, color, a, b) => {
+    g.fillStyle = color; g.beginPath(); g.moveTo(0, y);
+    g.bezierCurveTo(300, y - a, 700, y + b, 1080, y - a / 2);
+    g.lineTo(1080, 2400); g.lineTo(0, 2400); g.fill();
+  };
+  hill(1650, '#5b2a5e', 300, 150);
+  hill(1950, '#241a45', 80, -300);
+  hill(2200, '#0a0a1c', 200, 110);
+  return c;
+}
+
+const sliders = document.querySelectorAll('input[type=range]');
+const refresh = s => s.parentElement.querySelector('output').textContent = s.value;
+sliders.forEach(s => {
+  s.addEventListener('input', () => { refresh(s); preview(); });
+  refresh(s);
+});
+document.getElementById('reset').onclick = () => {
+  sliders.forEach(s => { s.value = s.defaultValue; refresh(s); });
+  preview();
+};
+
+const file = document.getElementById('file');
+document.getElementById('open').onclick = () => file.click();
+file.onchange = () => loadFile(file.files[0]);
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drag'); loadFile(e.dataTransfer.files[0]); });
+addEventListener('paste', e => loadFile(e.clipboardData.files[0]));
+
+const compare = document.getElementById('compare');
+const hold = on => { showOriginal = on; preview(); };
+compare.onpointerdown = () => hold(true);
+compare.onpointerup = compare.onpointerleave = compare.onpointercancel = () => hold(false);
+
+document.getElementById('save').onclick = () => {
+  showOriginal = false;
+  render(W, H);
+  canvas.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName + '-glass.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    preview();
+  }, 'image/png');
+};
+
+setImage(demo());
+</script>
+</body>
+</html>

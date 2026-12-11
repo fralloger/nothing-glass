@@ -1,0 +1,8 @@
+# build output
+android/out/
+*.apk
+*.idsig
+
+# signing keys must never be published
+*.keystore
+*.jks
