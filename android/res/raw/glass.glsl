@@ -9,7 +9,11 @@ uniform float uAmount;             // 0 = clear, 1 = full effect
 uniform float uFade;               // how much of the old picture is still visible
 uniform float uShift;              // glass moves when home screens are swiped, px
 uniform int uType;
+uniform vec2 uTilt;                // how the phone is held, -1..1
+uniform float uGlint;              // 1 = a reflection that follows the tilt
 out vec4 outColor;
+
+float ribLine = 0.0;               // highlight along a rib, set by ribs()
 
 vec3 pick(vec2 p) {
   p = clamp(p, vec2(0.5), uRes - 0.5);
@@ -57,8 +61,18 @@ vec3 ribs(vec2 p, vec2 n, float wave) {
     vec3 c = pick(q + (n * across + m * along) * uRefr * uAmount);
     vec3 lit = c * 0.922 + (-3.9 + 72.0 * (u - 0.42) * (u - 0.42)) / 255.0;
     sum += mix(c, lit, uLight * uAmount);
+    // a thin highlight that runs across each rib as the phone turns
+    float d = (u - 0.5 - 0.38 * uTilt.x) / 0.09;
+    ribLine += exp(-d * d) / 4.0;
   }
   return sum / 4.0;
+}
+
+// broad diagonal band of light that slides over the screen as the phone tilts
+float sheen(vec2 p) {
+  float across = (p.x + p.y * 0.45) / uRes.x;
+  float d = (across - 1.0 - uTilt.x * 0.9 - uTilt.y * 0.7) / 0.42;
+  return exp(-d * d);
 }
 
 vec3 frosted(vec2 p) {
@@ -130,5 +144,10 @@ void main() {
   else if (uType == 5) c = blocks(p);
   else if (uType == 6) c = drops(p);
   else c = ribs(p, vec2(1.0, 0.0), 0.0);                             // Nothing OS
+  if (uGlint > 0.0) {
+    float s = sheen(p);
+    float shine = s * (uType >= 4 ? 0.22 : 0.10) + ribLine * (0.04 + 0.34 * s);
+    c += (1.0 - c) * shine * uAmount;
+  }
   outColor = vec4(c, 1.0);
 }

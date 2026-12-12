@@ -70,6 +70,7 @@ final class GlassRenderer {
     private boolean imageStale = true;
     private boolean visible = true;
     private float scroll;
+    private float tiltX, tiltY;
     /** Whether the lock screen is showing; null in previews, which ignore the "where" setting. */
     private Boolean locked;
 
@@ -144,13 +145,25 @@ final class GlassRenderer {
         handler.post(() -> {
             if (locked != null && locked == value) return;
             locked = value;
-            if (visible) {
+            if (visible && !prefs.getBoolean(Prefs.INSTANT_UNLOCK, false)) {
                 startTransition();
             } else {
-                // switch while the screen is off, so it is already right when it lights up
+                // with the screen off, or when asked not to animate, switch at once
+                transitionStart = 0;
                 amount = goal();
                 draw();
             }
+        });
+    }
+
+    /** How the phone is held, each value -1..1. */
+    void setTilt(float x, float y) {
+        handler.post(() -> {
+            // ignore the sensor's noise, so that a phone lying still costs nothing
+            if (Math.abs(x - tiltX) < 0.008f && Math.abs(y - tiltY) < 0.008f) return;
+            tiltX = x;
+            tiltY = y;
+            if (visible && amount > 0f && prefs.getBoolean(Prefs.GLINT, true)) requestDraw();
         });
     }
 
@@ -336,6 +349,8 @@ final class GlassRenderer {
         GLES30.glUniform1f(uniform("uShift"),
                 prefs.getBoolean(Prefs.SCROLL, true) ? scroll * width * SCROLL_TRAVEL : 0f);
         GLES30.glUniform1i(uniform("uType"), prefs.getInt(Prefs.TYPE, 0));
+        GLES30.glUniform2f(uniform("uTilt"), tiltX, tiltY);
+        GLES30.glUniform1f(uniform("uGlint"), prefs.getBoolean(Prefs.GLINT, true) ? 1f : 0f);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
         EGL14.eglSwapBuffers(display, target);
     }

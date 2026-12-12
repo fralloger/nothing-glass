@@ -14,6 +14,10 @@ final class Prefs {
     static final String LIGHT = "light";
     static final String DOUBLE_TAP = "double_tap";
     static final String SCROLL = "scroll";
+    /** Reflection that moves with the tilt of the phone; on by default. */
+    static final String GLINT = "glint";
+    /** Show or hide the glass at once on unlock instead of animating; off by default. */
+    static final String INSTANT_UNLOCK = "instant_unlock";
     /** Where the glass shows: one of the WHERE_ values. */
     static final String WHERE = "where";
     static final int WHERE_EVERYWHERE = 0;

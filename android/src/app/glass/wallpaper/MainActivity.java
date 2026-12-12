@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private TextView intervalValue;
     private TextView updateButton;
     private Update update;
+    private TiltSensor tilt;
     // kept in a field: SharedPreferences holds listeners weakly
     private SharedPreferences.OnSharedPreferenceChangeListener listener;
 
@@ -69,10 +70,12 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = Prefs.get(this);
         renderer = new GlassRenderer(this);
+        tilt = new TiltSensor(this, renderer);
         listener = (p, key) -> {
             // the effect can be switched from the widget or the tile while we are open
             if (Prefs.ENABLED.equals(key)) effect.setChecked(Prefs.enabled(this));
             if (Prefs.IMAGE.equals(key)) showPictures();
+            if (Prefs.GLINT.equals(key)) tilt.set(prefs.getBoolean(Prefs.GLINT, true));
         };
 
         getWindow().setStatusBarColor(Ui.BLACK);
@@ -165,10 +168,12 @@ public class MainActivity extends Activity {
         prefs.registerOnSharedPreferenceChangeListener(listener);
         effect.setChecked(Prefs.enabled(this));
         showPictures();
+        tilt.set(prefs.getBoolean(Prefs.GLINT, true));
     }
 
     @Override
     protected void onPause() {
+        tilt.set(false);
         prefs.unregisterOnSharedPreferenceChangeListener(listener);
         super.onPause();
     }
@@ -465,15 +470,25 @@ public class MainActivity extends Activity {
 
     private void addGestures(LinearLayout page) {
         LinearLayout card = Ui.card(page);
-        setting(card, "Двойной тап по обоям", "Включает и выключает стекло", Prefs.DOUBLE_TAP);
-        View gap = new View(this);
-        card.addView(gap, new LinearLayout.LayoutParams(-1, dp(16)));
-        setting(card, "Движение при перелистывании", "Стекло плывёт вслед за рабочими столами", Prefs.SCROLL);
+        setting(card, "Двойной тап по обоям", "Включает и выключает стекло", Prefs.DOUBLE_TAP, true);
+        gap(card);
+        setting(card, "Движение при перелистывании", "Стекло плывёт вслед за рабочими столами",
+                Prefs.SCROLL, true);
+        gap(card);
+        setting(card, "Блик от наклона", "Отражение на стекле движется, когда вы наклоняете телефон",
+                Prefs.GLINT, true);
+        gap(card);
+        setting(card, "Стекло сразу после разблокировки",
+                "Без плавного появления, чтобы не мелькала картинка", Prefs.INSTANT_UNLOCK, false);
     }
 
-    private void setting(LinearLayout card, String title, String subtitle, String key) {
+    private void gap(LinearLayout card) {
+        card.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(16)));
+    }
+
+    private void setting(LinearLayout card, String title, String subtitle, String key, boolean fallback) {
         Ui.Toggle toggle = Ui.toggle(card, title, subtitle);
-        toggle.setChecked(prefs.getBoolean(key, true));
+        toggle.setChecked(prefs.getBoolean(key, fallback));
         toggle.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(key, on).apply());
     }
 
